@@ -1,0 +1,22 @@
+# 构建产物
+build/
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# 仿真输出
+*.csv
+
+# IDE
+.vs/
+.vscode/
+*.vcxproj.user
+*.sln.docstates
+
+# 系统
+Thumbs.db
+.DS_Store
