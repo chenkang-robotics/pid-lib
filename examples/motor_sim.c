@@ -29,6 +29,10 @@
 #include <string.h>
 #include <math.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "pid.h"
 
 /* ------------------------------------------------------------------ */
@@ -260,6 +264,11 @@ static float g_track_e[2][TRACK_N];
 
 int main(void)
 {
+#ifdef _WIN32
+    /* Windows 控制台默认用 GBK，中文会乱码；这里强制切成 UTF-8 */
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+
     const float sp = 1.0f;
     const int   n  = STEP_N;
     const float dt = STEP_DT;
@@ -275,19 +284,19 @@ int main(void)
 
     /* ---------- [1] 纯 P：一定留静差 ---------- */
     /* 输出限幅放宽到 5，先保证不饱和，这样对比的才是"控制律本身" */
-    pid_init(&pid, 2.0f, 0.0f, 0.0f, dt);
+    pid_init(&pid, 4.0f, 0.0f, 0.0f, dt);
     pid_set_output_limit(&pid, 0.0f, 5.0f);
     simulate_step(&pid, g_y[0], sp, n, dt);
 
     /* ---------- [2] PI：积分消静差，但会有超调 ---------- */
-    pid_init(&pid, 2.0f, 6.0f, 0.0f, dt);
+    pid_init(&pid, 2.0f, 12.0f, 0.0f, dt);
     pid_set_output_limit(&pid, 0.0f, 5.0f);
     simulate_step(&pid, g_y[1], sp, n, dt);
 
     /* ---------- [3] PID：同样的 P、I，只多一个微分项 ---------- */
     /* 注意 kd 不能盲目加大：过大的 kd 会让输出在上升沿被压到 0，
        形成 bang-bang 式抖动，超调反而变大。kd 有最优区间。 */
-    pid_init(&pid, 2.0f, 6.0f, 0.08f, dt);
+    pid_init(&pid, 2.0f, 12.0f, 0.08f, dt);
     pid_set_output_limit(&pid, 0.0f, 5.0f);
     pid_set_d_lpf(&pid, 0.3f);
     simulate_step(&pid, g_y[2], sp, n, dt);
@@ -405,5 +414,10 @@ int main(void)
     }
 
     printf("\n  数据已导出：pid_step.csv / pid_track.csv\n\n");
+
+#ifdef _WIN32
+    /* VS 里直接运行会闪退，这里停一下让结果留在屏幕上 */
+    system("pause");
+#endif
     return 0;
 }
