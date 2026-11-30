@@ -55,14 +55,15 @@
 #define PLOT_ROWS   13
 #define PLOT_COLS   40
 
-#define NUM_STEP    5
+#define NUM_STEP    6
 
 static const char *g_name[NUM_STEP] = {
-    "P    仅比例  kp=2.0",
-    "PI   加积分  ki=6",
-    "PID  加微分  kd=0.08  D低通=0.3",
-    "PID  关闭抗饱和  ki=20  限幅0.6",
-    "PID  开启抗饱和  同参数"
+    "P     仅比例  kp=2.0",
+    "PI    加积分  ki=6",
+    "PID   加微分  kd=0.08  D低通=0.3",
+    "PID   两道全关  积分可涨到+/-10",
+    "PID   只留积分限幅  上限0.6",
+    "PID   两道全开  上限0.6 + 条件积分"
 };
 
 /* ------------------------------------------------------------------ */
@@ -301,22 +302,31 @@ int main(void)
     pid_set_d_lpf(&pid, 0.3f);
     simulate_step(&pid, g_y[2], sp, n, dt);
 
-    /* ---------- [4] 关掉抗饱和：积分积到爆表 ---------- */
+    /* ---------- [4] 两道全关：积分积到爆表 ---------- */
     /* 稳态只要 u=0.5，但启动瞬间误差 1.0，P 项就是 2.0，远超 0.6 的限幅，
        于是输出被钉在 0.6，误差却长时间存在 —— 积分器持续累积，积到很深，
        等目标接近时退不下来，冲出一个大鼓包。 */
     pid_init(&pid, 2.0f, 20.0f, 0.0f, dt);
     pid_set_output_limit(&pid, 0.0f, 0.6f);
-    pid_set_integral_limit(&pid, -10.0f, 10.0f);
-    pid_set_antiwindup(&pid, 0);
+    pid_set_integral_limit(&pid, -10.0f, 10.0f);   /* 上限放到 10，基本等于不管 */
+    pid_set_antiwindup(&pid, 0);                   /* 条件积分也关掉 */
     simulate_step(&pid, g_y[3], sp, n, dt);
 
-    /* ---------- [5] 开抗饱和：同样参数 ---------- */
+    /* ---------- [5] 只留积分限幅：条件积分关掉 ---------- */
+    /* 积分最多攒到 0.6，攒满就顶住。输出仍被这 0.6 撑满，
+       所以还有明显超调，但比完全失控好得多。 */
+    pid_init(&pid, 2.0f, 20.0f, 0.0f, dt);
+    pid_set_output_limit(&pid, 0.0f, 0.6f);
+    pid_set_integral_limit(&pid, 0.0f, 0.6f);
+    pid_set_antiwindup(&pid, 0);
+    simulate_step(&pid, g_y[4], sp, n, dt);
+
+    /* ---------- [6] 两道全开 ---------- */
     pid_init(&pid, 2.0f, 20.0f, 0.0f, dt);
     pid_set_output_limit(&pid, 0.0f, 0.6f);
     pid_set_integral_limit(&pid, 0.0f, 0.6f);
     pid_set_antiwindup(&pid, 1);
-    simulate_step(&pid, g_y[4], sp, n, dt);
+    simulate_step(&pid, g_y[5], sp, n, dt);
 
     /* ---------- Part A 输出 ---------- */
     for (i = 0; i < NUM_STEP; i++) {
@@ -340,10 +350,13 @@ int main(void)
     }
 
     {
-        metric_t a = calc_metric(g_y[3], n, sp, dt);
-        metric_t b = calc_metric(g_y[4], n, sp, dt);
-        printf("\n  >> 抗饱和的效果：超调 %.1f%% -> %.1f%%，调节时间 %.2fs -> %.2fs\n",
-               a.overshoot, b.overshoot, a.settle_time, b.settle_time);
+        metric_t a = calc_metric(g_y[3], n, sp, dt);    /* 两道全关 */
+        metric_t b = calc_metric(g_y[4], n, sp, dt);    /* 只留限幅 */
+        metric_t c = calc_metric(g_y[5], n, sp, dt);    /* 两道全开 */
+        printf("\n  >> 抗饱和三档对比：超调 %.1f%% -> %.1f%% -> %.1f%%\n",
+               a.overshoot, b.overshoot, c.overshoot);
+        printf("     全关 -> 只留限幅 -> 两道全开；调节时间 %.2fs -> %.2fs -> %.2fs\n",
+               a.settle_time, b.settle_time, c.settle_time);
     }
 
     /* ---------- Part B：前馈跟踪 ---------- */
@@ -414,6 +427,54 @@ int main(void)
     }
 
     printf("\n  数据已导出：pid_step.csv / pid_track.csv\n\n");
+
+    /* ==================== Part C  微分先行对比 ==================== */
+    {
+        const float kd_demo = 2.00f;    /* ← 改这个数做实验，比如改成 2.00f */
+        const float dt_demo = 0.001f;
+        float sp_d = 0.0f, fb_d = 0.0f, fb_pv = 0.0f, e_pv = 0.0f;
+        float pk_err = 0.0f, pk_fb = 0.0f;
+        int kk;
+
+        for (kk = 0; kk < 3000; kk++) {
+            float t = (float)kk * dt_demo;
+            float e, d_err, d_fb;
+
+            if (t >= 0.20f) {
+                sp_d = 1.0f;            /* 0.2s 时指令突变 0 -> 1.0 */
+            }
+
+            e = sp_d - fb_d;
+
+            d_err = kd_demo * (e - e_pv) / dt_demo;             /* [A] 对误差微分 */
+            d_fb = -kd_demo * (fb_d - fb_pv) / dt_demo;         /* [B] 微分先行 */
+
+            if (fabsf(d_err) > fabsf(pk_err)) {
+                pk_err = d_err;
+            }
+            if (fabsf(d_fb) > fabsf(pk_fb)) {
+                pk_fb = d_fb;
+            }
+
+            e_pv  = e;
+            fb_pv = fb_d;
+            fb_d += (sp_d - fb_d) * dt_demo / 0.10f;            /* 对象：一阶惯性 T=0.1s */
+        }
+
+        printf("\n\n============================================================\n");
+        printf(" Part C  微分先行对比：设定值阶跃时，D 项会炸多大\n");
+        printf("============================================================\n");
+        printf(" 场景：目标 0 -> 1.0 突变   采样 %.0fms   kd=%.2f   对象 T=0.10s\n\n",
+               dt_demo * 1000.0f, kd_demo);
+        printf("   [A] 对误差微分   kd*de/dt     D项峰值 = %10.2f   <-- 打进电流环会烧管\n", pk_err);
+        printf("   [B] 微分先行     -kd*dfb/dt   D项峰值 = %10.2f\n", pk_fb);
+        if (fabsf(pk_fb) > 0.0001f) {
+            printf("\n   => 同一个 kd，[A] 的冲击是 [B] 的 %.0f 倍\n", fabsf(pk_err / pk_fb));
+        }
+        printf("\n   原因：误差 = 设定值 - 反馈。设定值阶跃那一拍，误差里混进了\n");
+        printf("         指令的跳变，再除 dt=1ms，放大成天文数字；反馈只有电机\n");
+        printf("         真实运动，物理上转不了那么快，所以微分先行不会炸。\n");
+    }
 
 #ifdef _WIN32
     /* VS 里直接运行会闪退，这里停一下让结果留在屏幕上 */

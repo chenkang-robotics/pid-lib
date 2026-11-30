@@ -197,10 +197,14 @@ float pid_update_ex(pid_t *p, float setpoint, float feedback, float ff_signal)
         if (fabsf(e) >= p->i_deadzone) {
             p->integ += p->ki * e * p->dt;
 
-            /* 抗饱和第一道：积分项单独限幅 */
-            if (p->aw) {
-                p->integ = clampf(p->integ, p->i_min, p->i_max);
-            }
+            /* 抗饱和第一道：积分项单独限幅
+               注意：这一道是【无条件】生效的，不受 aw 开关控制。
+               原因是它属于基础保护 —— 积分器必须有个上限，否则一旦
+               关掉抗饱和，积分会一路涨到浮点溢出，输出彻底失控。
+               aw 开关只负责第二道（条件积分）这种"高级"策略。
+               早期版本把两道都写在 if (aw) 里，导致 aw=0 时两道一起失效，
+               实验数据上表现为"关掉抗饱和"和"什么都没做"完全一样。 */
+            p->integ = clampf(p->integ, p->i_min, p->i_max);
         }
 
         out = pp + p->integ + d + ff;
